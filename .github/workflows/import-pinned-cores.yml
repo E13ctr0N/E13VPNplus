@@ -1,0 +1,30 @@
+name: Import pinned Windows core files
+on:
+  push:
+    branches:
+      - codex/install-vpn-cores-2026-11
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.repository == 'E13ctr0N/E13VPNplus'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 93b26b09d3b19f71673273b6565c5c48e689b5fd
+          persist-credentials: true
+      - name: Download and commit the approved upstream files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/get-engines.ps1
+          git add -- src-tauri/binaries/sing-box-x86_64-pc-windows-msvc.exe src-tauri/binaries/libcronet.dll src-tauri/binaries/xray-x86_64-pc-windows-msvc.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git add -f -- licenses/engines
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Import pinned sing-box and Xray Windows binaries'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:refs/heads/codex/update-vpn-cores
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
