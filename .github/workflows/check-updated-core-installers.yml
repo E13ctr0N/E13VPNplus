@@ -1,0 +1,70 @@
+name: Build Windows installers with updated cores
+on:
+  push:
+    branches:
+      - codex/check-updated-core-installers
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'E13ctr0N/E13VPNplus'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 273266c561bd09d2d8393ceae6806c876283b236
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.11.1'
+      - name: Verify upstream archives and stage the test runtimes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-VerifiedArchive([string] $Url, [string] $Sha256, [string] $Name) {
+            $zip = Join-Path $env:RUNNER_TEMP "$Name.zip"
+            $directory = Join-Path $env:RUNNER_TEMP "$Name-unpacked"
+            Invoke-WebRequest -Uri $Url -OutFile $zip
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha256) { throw "Archive checksum mismatch: $Name" }
+            Expand-Archive -LiteralPath $zip -DestinationPath $directory
+            return $directory
+          }
+          function Copy-VerifiedBinary([string] $Source, [string] $Destination, [string] $Sha256) {
+            if ((Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -ne $Sha256) { throw "Binary checksum mismatch: $Destination" }
+            Copy-Item -LiteralPath $Source -Destination (Join-Path 'src-tauri/binaries' $Destination) -Force
+          }
+          $sing = Get-VerifiedArchive 'https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box-1.14.6-windows-amd64.zip' 'c298c9c295d320ac838aa284a36121cd6f1450feb6768b56fa4ed59f0d24517b' 'singbox'
+          $xray = Get-VerifiedArchive 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d' 'xray'
+          $wintun = Get-VerifiedArchive 'https://www.wintun.net/builds/wintun-0.14.1.zip' '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51' 'wintun'
+          $singPath = Join-Path $sing 'sing-box-1.14.6-windows-amd64'
+          Copy-VerifiedBinary (Join-Path $singPath 'sing-box.exe') 'sing-box-x86_64-pc-windows-msvc.exe' 'fc8ccbf26ea9d351ec3d7484e6420427513aca2b3d9520b5d68f23efa2f7d419'
+          Copy-VerifiedBinary (Join-Path $singPath 'libcronet.dll') 'libcronet.dll' '605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2'
+          Copy-VerifiedBinary (Join-Path $xray 'xray.exe') 'xray-x86_64-pc-windows-msvc.exe' '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
+          Copy-VerifiedBinary (Join-Path $wintun 'wintun/bin/amd64/wintun.dll') 'wintun.dll' 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+          $source = Resolve-Path -LiteralPath 'src-tauri/src/lib.rs'
+          $code = [IO.File]::ReadAllText($source.Path)
+          $newHashes = @{
+            SINGBOX = 'fc8ccbf26ea9d351ec3d7484e6420427513aca2b3d9520b5d68f23efa2f7d419'
+            LIBCRONET = '605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2'
+            XRAY = '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
+          }
+          foreach ($key in $newHashes.Keys) {
+            $pattern = ('(EXPECTED_{0}_SHA256:\s*&str\s*=\s*")[a-f0-9]{{64}}(")' -f $key)
+            if ([regex]::Matches($code, $pattern).Count -ne 1) { throw "Hash constant not found: $key" }
+            $code = [regex]::Replace($code, $pattern, ('${1}' + $newHashes[$key] + '${2}'))
+          }
+          [IO.File]::WriteAllText($source.Path, $code)
+      - name: Build both Windows installers
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --ci --bundles nsis,msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installers = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*_0.9.7_*setup.exe') + @(Get-ChildItem 'src-tauri/target/release/bundle/msi/*_0.9.7_*.msi')
+          if ($installers.Count -ne 2 -or ($installers.Extension | Sort-Object -Unique).Count -ne 2) { throw 'Missing EXE or MSI' }
+          $installers | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - name: Run Rust unit and bundled config tests
+        shell: pwsh
+        run: cargo test --locked --release --lib --manifest-path src-tauri/Cargo.toml
