@@ -1,0 +1,12 @@
+[package]
+name = "e13vpn-engine-audit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["xhttp"]
+xhttp = []
+
+[dependencies]
+serde_json = "=1.0.149"

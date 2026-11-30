@@ -1,0 +1,102 @@
+name: Verify VPN core compatibility
+on:
+  push:
+    branches:
+      - codex/verify-core-updates-2026-11
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    if: github.repository == 'E13ctr0N/E13VPNplus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate synthetic configurations from the app code
+        shell: bash
+        run: cargo run --manifest-path tools/engine-audit/Cargo.toml -- "$RUNNER_TEMP/configs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-configs
+          path: ${{ runner.temp }}/configs/
+          if-no-files-found: error
+          retention-days: 7
+  windows:
+    needs: fixtures
+    strategy:
+      fail-fast: false
+      matrix:
+        core-set: [bundled, proposed]
+    name: Windows config checks (${{ matrix.core-set }})
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: synthetic-configs
+          path: ${{ runner.temp }}/configs
+      - name: Validate configuration using real Windows executables
+        shell: pwsh
+        env:
+          CORE_SET: ${{ matrix.core-set }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $coreDirectory = Join-Path $env:RUNNER_TEMP 'audit-cores'
+          New-Item -ItemType Directory -Path $coreDirectory | Out-Null
+          $singBox = Join-Path $coreDirectory 'sing-box-x86_64-pc-windows-msvc.exe'
+          $xray = Join-Path $coreDirectory 'xray-x86_64-pc-windows-msvc.exe'
+          if ($env:CORE_SET -eq 'proposed') {
+            function Expand-VerifiedCore([string] $Url, [string] $ExpectedHash, [string] $Name) {
+              $zip = Join-Path $env:RUNNER_TEMP "$Name.zip"
+              $extracted = Join-Path $env:RUNNER_TEMP "$Name-unpacked"
+              Invoke-WebRequest -Uri $Url -OutFile $zip
+              if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $ExpectedHash) {
+                throw "Official release archive checksum mismatch: $Name"
+              }
+              Expand-Archive -LiteralPath $zip -DestinationPath $extracted
+              return $extracted
+            }
+            $singRoot = Expand-VerifiedCore 'https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box-1.14.6-windows-amd64.zip' 'c298c9c295d320ac838aa284a36121cd6f1450feb6768b56fa4ed59f0d24517b' 'singbox'
+            $xrayRoot = Expand-VerifiedCore 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d' 'xray'
+            $singSource = @(Get-ChildItem -LiteralPath $singRoot -Filter 'sing-box.exe' -File -Recurse)
+            $cronetSource = @(Get-ChildItem -LiteralPath $singRoot -Filter 'libcronet.dll' -File -Recurse)
+            $xraySource = @(Get-ChildItem -LiteralPath $xrayRoot -Filter 'xray.exe' -File -Recurse)
+            if ($singSource.Count -ne 1 -or $cronetSource.Count -ne 1 -or $xraySource.Count -ne 1) { throw 'Unexpected release archive contents' }
+            Copy-Item -LiteralPath $singSource[0].FullName -Destination $singBox
+            Copy-Item -LiteralPath $cronetSource[0].FullName -Destination (Join-Path $coreDirectory 'libcronet.dll')
+            Copy-Item -LiteralPath $xraySource[0].FullName -Destination $xray
+          } else {
+            Copy-Item -LiteralPath 'src-tauri/binaries/sing-box-x86_64-pc-windows-msvc.exe' -Destination $singBox
+            Copy-Item -LiteralPath 'src-tauri/binaries/libcronet.dll' -Destination $coreDirectory
+            Copy-Item -LiteralPath 'src-tauri/binaries/xray-x86_64-pc-windows-msvc.exe' -Destination $xray
+          }
+          & $singBox version
+          if ($LASTEXITCODE -ne 0) { throw 'sing-box version failed' }
+          & $xray version
+          if ($LASTEXITCODE -ne 0) { throw 'Xray version failed' }
+          Get-ChildItem -LiteralPath $coreDirectory -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+          $fixtures = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'configs') -Filter '*.json' -File | Sort-Object Name)
+          if ($fixtures.Count -lt 8) { throw "Expected at least eight configuration scenarios, got $($fixtures.Count)" }
+          $failed = 0
+          foreach ($file in $fixtures) {
+            if ($file.Name.StartsWith('singbox-')) {
+              $result = & $singBox check -c $file.FullName 2>&1
+            } elseif ($file.Name.StartsWith('xray-')) {
+              $result = & $xray run -test -c $file.FullName 2>&1
+            } else { throw "Unknown configuration scenario: $($file.Name)" }
+            if ($LASTEXITCODE -ne 0) {
+              $failed += 1
+              Write-Output "FAILED $($file.Name)"
+              $result | Write-Output
+            } else {
+              Write-Output "PASSED $($file.Name)"
+              $result | Select-String -Pattern '\b(warn|deprecated|obsolete)\b' | ForEach-Object { $_.Line }
+            }
+          }
+          if ($failed -ne 0) { throw "$failed/$($fixtures.Count) configuration scenarios failed" }
