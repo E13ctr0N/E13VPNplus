@@ -1,0 +1,67 @@
+name: Windows 0.9.7 candidate
+on:
+  push:
+    branches:
+      - codex/windows-v0-9-7-candidate
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.repository == 'E13ctr0N/E13VPNplus'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 273266c561bd09d2d8393ceae6806c876283b236
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.11.1'
+      - name: Verify pinned Windows dependencies
+        shell: pwsh
+        run: |
+          & ./scripts/get-wintun.ps1
+          $source = Get-Content -LiteralPath src-tauri/src/lib.rs -Raw
+          $checks = @{
+            WINTUN = 'wintun.dll'
+            LIBCRONET = 'libcronet.dll'
+            SINGBOX = 'sing-box-x86_64-pc-windows-msvc.exe'
+            XRAY = 'xray-x86_64-pc-windows-msvc.exe'
+          }
+          foreach ($key in $checks.Keys) {
+            $name = $checks[$key]
+            $match = [regex]::Match($source, ('EXPECTED_{0}_SHA256:\s*&str\s*=\s*"([a-f0-9]{{64}})"' -f $key))
+            $actual = (Get-FileHash -LiteralPath "src-tauri/binaries/$name" -Algorithm SHA256).Hash
+            if (!$match.Success -or $actual -ne $match.Groups[1].Value) { throw "Unexpected SHA-256 for $name" }
+          }
+      - name: Build NSIS and MSI installers
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --ci --bundles nsis,msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- src-tauri/Cargo.lock package-lock.json
+      - name: Run Rust unit tests
+        shell: pwsh
+        run: cargo test --locked --release --lib --manifest-path src-tauri/Cargo.toml
+      - name: Record installer checksums and signing status
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*_0.9.7_*setup.exe) + @(Get-ChildItem src-tauri/target/release/bundle/msi/*_0.9.7_*.msi)
+          if ($installers.Count -ne 2 -or ($installers.Extension | Sort-Object -Unique).Count -ne 2) { throw 'Expected exactly one EXE and one MSI for version 0.9.7' }
+          New-Item -ItemType Directory -Path windows-candidate | Out-Null
+          foreach ($file in $installers) {
+            Copy-Item -LiteralPath $file.FullName -Destination windows-candidate
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)" | Add-Content windows-candidate/SHA256SUMS.txt
+            $signature = (Get-AuthenticodeSignature -LiteralPath $file.FullName).Status
+            "- $($file.Name): $signature" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: E13VPNplus-0.9.7-Windows-candidate
+          path: windows-candidate/
+          if-no-files-found: error
+          retention-days: 14
