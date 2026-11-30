@@ -755,8 +755,7 @@ fn build_dns(
         ],
         "rules": rules,
         "strategy": "ipv4_only",
-        "final": route_policy.final_dns_server(),
-        "independent_cache": true
+        "final": route_policy.final_dns_server()
     })
 }
 

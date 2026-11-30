@@ -72,8 +72,7 @@ powershell -ExecutionPolicy Bypass -File scripts\get-engines.ps1
 powershell -ExecutionPolicy Bypass -File scripts\get-wintun.ps1
 ```
 
-`get-engines.ps1` загружает sing-box, `libcronet.dll` и Xray-core в `src-tauri/binaries/`, а затем выводит их SHA256.
-После замены бинарных файлов обновите соответствующие SHA-константы в `src-tauri/src/lib.rs`.
+`get-engines.ps1` устанавливает закреплённые версии [sing-box 1.14.6](https://github.com/SagerNet/sing-box/releases/tag/v1.14.6) с соответствующей `libcronet.dll` и [Xray-core 26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) в `src-tauri/binaries/`. Перед установкой скрипты сверяют SHA-256 архивов и каждого файла. Лицензионные файлы из архивов сохраняются в `licenses/engines/`.
 
 ## Технологии
 

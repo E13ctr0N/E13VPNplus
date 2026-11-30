@@ -95,16 +95,17 @@ fn install_borderless_subclass(hwnd: windows_sys::Win32::Foundation::HWND) {
     }
 }
 
+// sing-box v1.14.6 and its companion libcronet.dll.
 const EXPECTED_SINGBOX_SHA256: &str =
-    "6325205ff2dd0a3046edbad492714621a4f5af80a0a18c915a5976fa07e9c377";
+    "fc8ccbf26ea9d351ec3d7484e6420427513aca2b3d9520b5d68f23efa2f7d419";
 const EXPECTED_LIBCRONET_SHA256: &str =
-    "8ef1f8bbde77f954af1ae47bee1819ac8dc2354bb0e1d4baba3dad9e58d7a6f7";
+    "605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2";
 const EXPECTED_WINTUN_SHA256: &str =
     "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 
-// Xray-core v26.3.27 (downloaded via scripts/get-xray.ps1)
+// Xray-core v26.11.9.
 const EXPECTED_XRAY_SHA256: &str =
-    "15c2d007954ac53ba69b80ec91242786b3c0b71d52649165b4ca1d5cc96ef8f1";
+    "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185";
 
 const XRAY_BINARY_NAME: &str = "xray-x86_64-pc-windows-msvc.exe";
 const TUN2SOCKS_BINARY_NAME: &str = "tun2socks-x86_64-pc-windows-msvc.exe";
@@ -326,12 +327,6 @@ fn graceful_kill_pid(pid: u32) {
 
 fn verify_binary_sha256(path: &std::path::Path, expected: &str, label: &str) -> Result<(), String> {
     use sha2::{Digest, Sha256};
-    // Режим разработки: TODO-плейсхолдеры отключают проверку, но логируют предупреждение.
-    // В production EXPECTED_*_SHA256 должен быть реальным хешем.
-    if expected.starts_with("TODO_") {
-        eprintln!("[warn] {label} SHA256 check skipped (placeholder in EXPECTED_*_SHA256 const)");
-        return Ok(());
-    }
     let data = std::fs::read(path).map_err(|e| format!("{label} binary read error: {e}"))?;
     let hash = format!("{:x}", Sha256::digest(&data));
     if hash != expected {
@@ -343,12 +338,19 @@ fn verify_binary_sha256(path: &std::path::Path, expected: &str, label: &str) -> 
     Ok(())
 }
 
-fn verify_singbox_binary(path: &std::path::Path) -> Result<(), String> {
-    verify_binary_sha256(path, EXPECTED_SINGBOX_SHA256, "sing-box")
-}
-
-fn verify_xray_binary(path: &std::path::Path) -> Result<(), String> {
-    verify_binary_sha256(path, EXPECTED_XRAY_SHA256, "xray")
+fn verified_sidecar_path(
+    app: &AppHandle,
+    name: &str,
+    expected_hash: &str,
+) -> Result<std::path::PathBuf, String> {
+    let sidecar: std::process::Command = app
+        .shell()
+        .sidecar(name)
+        .map_err(|error| format!("{name} sidecar resolution failed: {error}"))?
+        .into();
+    let path = std::path::PathBuf::from(sidecar.get_program());
+    verify_binary_sha256(&path, expected_hash, name)?;
+    Ok(path)
 }
 
 fn refresh_verified_runtime_file(
@@ -489,6 +491,7 @@ enum StartOutcome {
 /// Контекст запуска одного ядра (sing-box или xray) в primary slot состояния.
 struct PrimaryEngineCtx<'a> {
     engine: &'a vpn::VpnEngine,
+    binary_path: &'a std::path::Path,
     config_str: &'a str,
     data_dir: &'a std::path::Path,
     vpn_mode: &'a vpn::VpnMode,
@@ -514,15 +517,14 @@ impl<'a> PrimaryEngineCtx<'a> {
         }
     }
 
-    /// В TUN-режиме sing-box сам поднимает туннель; для Xray туннель поднимает
-    /// tun2socks отдельно, поэтому current_dir (где лежит wintun.dll) нужен
-    /// только sing-box'у.
+    /// В режиме TUN sing-box загружает wintun.dll из рабочего каталога.
+    /// При Xray+TUN рабочий каталог задаётся отдельно для маршрутизатора sing-box.
     fn needs_data_cwd(&self) -> bool {
         (matches!(self.engine, vpn::VpnEngine::SingBox) && *self.vpn_mode == vpn::VpnMode::Tun)
             || self.requires_libcronet
     }
 
-    /// В TUN-режиме с Xray system proxy НЕ ставится — маршрутизация идёт через tun2socks.
+    /// Системный прокси требуется только в режиме Proxy.
     fn should_set_system_proxy(&self) -> bool {
         self.system_proxy && *self.vpn_mode == vpn::VpnMode::Proxy
     }
@@ -535,10 +537,10 @@ async fn attempt_start_engine(
     ctx: &PrimaryEngineCtx<'_>,
     session_id: u64,
 ) -> StartOutcome {
-    let mut cmd = match app.shell().sidecar(ctx.sidecar_name()) {
-        Ok(c) => c.args(["run", "-c", ctx.config_str]),
-        Err(e) => return StartOutcome::Crashed(e.to_string()),
-    };
+    let mut cmd = app
+        .shell()
+        .command(ctx.binary_path.as_os_str())
+        .args(["run", "-c", ctx.config_str]);
     if ctx.needs_data_cwd() {
         cmd = cmd.current_dir(ctx.data_dir);
     }
@@ -999,22 +1001,21 @@ fn configure_tun_interface() -> Result<(), String> {
     Err("configure_tun_interface: windows-only".into())
 }
 
-/// Запускает tun2socks поверх работающего Xray-SOCKS-инбаунда.
-/// tun2socks создаёт TUN-интерфейс "E13VPN" (wintun) и маршрутизирует весь
-/// трафик в socks5://127.0.0.1:<socks_port>.
+/// Запускает маршрутизатор sing-box с TUN-интерфейсом поверх SOCKS-инбаунда Xray.
 async fn attempt_start_singbox_router(
     app: &AppHandle,
     state: &State<'_, VpnState>,
+    binary_path: &std::path::Path,
     config_str: &str,
     data_dir: &std::path::Path,
     timeout_secs: u64,
     session_id: u64,
 ) -> StartOutcome {
-    let mut cmd = match app.shell().sidecar("sing-box") {
-        Ok(c) => c.args(["run", "-c", config_str]),
-        Err(e) => return StartOutcome::Crashed(format!("sing-box router sidecar: {e}")),
-    };
-    cmd = cmd.current_dir(data_dir);
+    let cmd = app
+        .shell()
+        .command(binary_path.as_os_str())
+        .args(["run", "-c", config_str])
+        .current_dir(data_dir);
 
     let (mut receiver, child) = match cmd.spawn() {
         Ok(r) => r,
@@ -1293,37 +1294,6 @@ fn ensure_libcronet_dll(app: &AppHandle, data_dir: &std::path::Path) -> Result<(
     refresh_verified_runtime_file(&src, &dll_data, EXPECTED_LIBCRONET_SHA256, "libcronet.dll")
 }
 
-/// Находит путь к бандленному бинарнику по полному имени (с triple-суффиксом).
-/// Проверяет resource_dir/binaries/<name>, exe_dir/<name> и exe_dir/<short>.exe
-/// (short — имя без triple-суффикса, как Tauri копирует externalBin в dev-режиме:
-///  xray-x86_64-pc-windows-msvc.exe → xray.exe в target/debug/).
-/// Возвращает None если ничего не найдено — верификация пропускается
-/// (Tauri sidecar() сам корректно резолвит бинарник при spawn'е).
-fn find_bundled_binary(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(res) = app.path().resource_dir() {
-        candidates.push(res.join("binaries").join(name));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(name));
-            // Dev-режим: Tauri копирует externalBin без triple-суффикса.
-            // Из "xray-x86_64-pc-windows-msvc.exe" делаем "xray.exe".
-            if let Some(short) = short_binary_name(name) {
-                candidates.push(dir.join(short));
-            }
-        }
-    }
-    candidates.into_iter().find(|p| p.exists())
-}
-
-/// Из "<stem>-x86_64-pc-windows-msvc.exe" → "<stem>.exe". None для других форматов.
-fn short_binary_name(full: &str) -> Option<String> {
-    let without_ext = full.strip_suffix(".exe")?;
-    let stem = without_ext.strip_suffix("-x86_64-pc-windows-msvc")?;
-    Some(format!("{stem}.exe"))
-}
-
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn start_vpn(
@@ -1472,7 +1442,7 @@ async fn start_vpn(
     let config_path = data_dir.join(config_filename);
     std::fs::write(&config_path, &config_json).map_err(|e| e.to_string())?;
 
-    // wintun.dll нужен для любого TUN (sing-box или Xray+tun2socks).
+    // wintun.dll нужен sing-box в обоих режимах TUN.
     if vpn_mode == vpn::VpnMode::Tun {
         ensure_wintun_dll(&app, &data_dir)?;
     }
@@ -1517,27 +1487,20 @@ async fn start_vpn(
         ensure_fixed_proxy_ports_available(&engine, &vpn_mode, proxy_port)?;
     }
 
-    // SHA256 verify primary бинарника (sing-box или xray).
-    // Best-effort: если бинарник не найден по известным путям (например, в dev-режиме
-    // Tauri копирует без triple-суффикса и мы его не угадали) — верификацию пропускаем.
-    // Sidecar spawn всё равно сработает — Tauri сам резолвит externalBin.
-    match engine {
-        vpn::VpnEngine::SingBox => {
-            if let Some(p) = find_bundled_binary(&app, SINGBOX_BINARY_NAME) {
-                verify_singbox_binary(&p)?;
-            }
-        }
-        vpn::VpnEngine::Xray => {
-            if let Some(p) = find_bundled_binary(&app, XRAY_BINARY_NAME) {
-                verify_xray_binary(&p)?;
-            }
-            if vpn_mode == vpn::VpnMode::Tun {
-                if let Some(p) = find_bundled_binary(&app, SINGBOX_BINARY_NAME) {
-                    verify_singbox_binary(&p)?;
-                }
-            }
-        }
-    }
+    // Use the path resolved by Tauri for both integrity checking and launch.
+    let prepare_sidecar = |name: &str, hash: &str| {
+        verified_sidecar_path(&app, name, hash)
+            .inspect_err(|_| remove_loaded_runtime_config(&app, &config_path))
+    };
+    let binary_path = match engine {
+        vpn::VpnEngine::SingBox => prepare_sidecar("sing-box", EXPECTED_SINGBOX_SHA256)?,
+        vpn::VpnEngine::Xray => prepare_sidecar("xray", EXPECTED_XRAY_SHA256)?,
+    };
+    let router_binary_path = if engine == vpn::VpnEngine::Xray && vpn_mode == vpn::VpnMode::Tun {
+        Some(prepare_sidecar("sing-box", EXPECTED_SINGBOX_SHA256)?)
+    } else {
+        None
+    };
 
     let config_str = config_path
         .to_str()
@@ -1545,7 +1508,7 @@ async fn start_vpn(
         .to_string();
 
     // TUN pre-warm: очистить stale wintun adapter и подгрузить драйвер.
-    // Касается и sing-box-TUN, и Xray+tun2socks — оба используют wintun.
+    // Оба режима TUN используют WinTUN.
     if vpn_mode == vpn::VpnMode::Tun {
         let _ = tauri::async_runtime::spawn_blocking(|| {
             cleanup_stale_tun_adapter();
@@ -1576,6 +1539,7 @@ async fn start_vpn(
     let mut last_err = String::new();
     let ctx = PrimaryEngineCtx {
         engine: &engine,
+        binary_path: &binary_path,
         config_str: &config_str,
         data_dir: &data_dir,
         vpn_mode: &vpn_mode,
@@ -1648,15 +1612,15 @@ async fn start_vpn(
     }
     remove_loaded_runtime_config(&app, &config_path);
 
-    // Для Xray+TUN дополнительно поднимаем tun2socks поверх SOCKS-инбаунда.
-    if engine == vpn::VpnEngine::Xray && vpn_mode == vpn::VpnMode::Tun {
+    // Для Xray+TUN запускаем маршрутизатор sing-box поверх SOCKS-инбаунда Xray.
+    if let Some(router_path) = router_binary_path.as_deref() {
         // Резолвим IP сервера (чтобы исключить его из TUN и добавить маршрут через real gateway).
         let server_ip = resolve_server_ipv4(params.server_host()).inspect_err(|_e| {
             // Если не получилось — primary уже поднят, нужно откатить.
             cleanup_vpn(&state);
         })?;
 
-        // Ставим route к серверу через real gateway ДО запуска tun2socks.
+        // Ставим route к серверу через real gateway до запуска TUN-маршрутизатора.
         #[cfg(windows)]
         {
             if let Ok(gw) = detect_default_gateway() {
@@ -1718,6 +1682,7 @@ async fn start_vpn(
             match attempt_start_singbox_router(
                 &app,
                 &state,
+                router_path,
                 &router_config_str,
                 &data_dir,
                 router_timeout_secs,
@@ -1754,13 +1719,12 @@ async fn start_vpn(
         remove_loaded_runtime_config(&app, &router_config_path);
 
         if !router_ready {
-            // tun2socks не смог подняться — откатываем всё (xray, bypass route).
+            // Маршрутизатор не смог подняться — откатываем Xray и bypass route.
             cleanup_vpn(&state);
             return Err(last_err);
         }
 
-        // tun2socks создал wintun-адаптер, но без IP и default-route.
-        // Конфигурируем его через netsh (see configure_tun_interface doc).
+        // Маршрутизатор sing-box управляет WinTUN и маршрутами.
         let cfg_err: Option<String> = None;
         if let Some(err) = cfg_err {
             // Не фатально — админ сможет настроить маршруты вручную.
@@ -1782,7 +1746,7 @@ async fn start_vpn(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
-    let helper_required = engine == vpn::VpnEngine::Xray && vpn_mode == vpn::VpnMode::Tun;
+    let helper_required = router_binary_path.is_some();
     let helper_alive = !helper_required
         || state
             .pid_helper
@@ -2253,22 +2217,6 @@ mod tests {
         assert_eq!(
             selected_proxy_port(false, Some(65534)).expect("fixed port"),
             65534
-        );
-    }
-
-    #[test]
-    fn short_binary_name_preserves_hyphenated_stems() {
-        assert_eq!(
-            short_binary_name("sing-box-x86_64-pc-windows-msvc.exe").as_deref(),
-            Some("sing-box.exe")
-        );
-        assert_eq!(
-            short_binary_name("xray-x86_64-pc-windows-msvc.exe").as_deref(),
-            Some("xray.exe")
-        );
-        assert_eq!(
-            short_binary_name("tun2socks-x86_64-pc-windows-msvc.exe").as_deref(),
-            Some("tun2socks.exe")
         );
     }
 
