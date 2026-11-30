@@ -82,7 +82,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Xray version failed' }
           Get-ChildItem -LiteralPath $coreDirectory -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
           $fixtures = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'configs') -Filter '*.json' -File | Sort-Object Name)
-          if ($fixtures.Count -lt 8) { throw "Expected at least eight configuration scenarios, got $($fixtures.Count)" }
+          if ($fixtures.Count -lt 16) { throw "Expected at least sixteen configuration scenarios, got $($fixtures.Count)" }
           $failed = 0
           foreach ($file in $fixtures) {
             if ($file.Name.StartsWith('singbox-')) {

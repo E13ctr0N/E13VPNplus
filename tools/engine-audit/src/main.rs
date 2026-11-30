@@ -95,5 +95,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         &generate_xray_config(&xhttp_tls, &selected_routes, &selected_apps, &VpnMode::Tun, &RoutePolicy::Bypass, 2080),
     )?;
 
+    let naive_quic =
+        parse_proxy_uri("naive+quic://test:password@example.com:443#test")?;
+    let naive_quic_uot =
+        parse_proxy_uri("naive+quic://test:password@example.com:443?uot=1#test")?;
+    let vless_ws = parse_proxy_uri(
+        "vless://11111111-1111-1111-1111-111111111111@203.0.113.1:443?type=ws&security=tls&sni=example.com&path=%2Fws#test",
+    )?;
+    let vless_grpc = parse_proxy_uri(
+        "vless://11111111-1111-1111-1111-111111111111@203.0.113.1:443?type=grpc&security=tls&sni=example.com&serviceName=test#test",
+    )?;
+    for (name, params, mode, policy) in [
+        ("singbox-naive-quic-proxy.json", &naive_quic, VpnMode::Proxy, RoutePolicy::Bypass),
+        ("singbox-naive-quic-tun-uot.json", &naive_quic_uot, VpnMode::Tun, RoutePolicy::OnlyVpn),
+        ("singbox-vless-ws-proxy.json", &vless_ws, VpnMode::Proxy, RoutePolicy::Bypass),
+        ("singbox-vless-grpc-tun.json", &vless_grpc, VpnMode::Tun, RoutePolicy::OnlyVpn),
+    ] {
+        let config = generate_singbox_config(
+            params, &selected_routes, &selected_apps, &mode, &policy, 2080, "test-secret",
+        );
+        write_config(directory, name, &config)?;
+    }
+
     Ok(())
 }
