@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { enable, disable } from "@tauri-apps/plugin-autostart";
 import { useT, useI18n, Lang } from "../i18n";
 import { Toggle } from "./Toggle";
@@ -43,6 +44,26 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const t = useT();
   const { lang, setLang } = useI18n();
+  const [autostartPending, setAutostartPending] = useState(false);
+  const [autostartError, setAutostartError] = useState(false);
+  const pendingRef = useRef(false);
+
+  async function changeAutostart(value: boolean, update: () => void) {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setAutostartPending(true);
+    setAutostartError(false);
+    try {
+      if (value) await enable();
+      else await disable();
+      update();
+    } catch {
+      setAutostartError(true);
+    } finally {
+      pendingRef.current = false;
+      setAutostartPending(false);
+    }
+  }
 
   return (
     <div
@@ -81,28 +102,33 @@ export function SettingsScreen({
       <SettingRow label={t("settings.autostart")} description={t("settings.autostart_desc")}>
         <Toggle
           value={autostart}
-          onChange={async (v) => {
-            try {
-              if (v) await enable();
-              else await disable();
+          disabled={autostartPending}
+          onChange={(v) => {
+            void changeAutostart(v, () => {
               setAutostart(v);
               if (!v) setAutoConnectOnAutostart(false);
-            } catch {}
+            });
           }}
         />
       </SettingRow>
 
+      {autostartError && (
+        <div role="alert" aria-live="polite" style={{ color: "var(--color-error-text)", fontSize: "10px", padding: "0 10px" }}>
+          {t("settings.autostart_failed")}
+        </div>
+      )}
+
       <SettingRow label={t("settings.auto_connect_start")} description={t("settings.auto_connect_start_desc")}>
         <Toggle
           value={autoConnectOnAutostart}
-          disabled={!autostart}
-          onChange={async (v) => {
-            if (v && autostart) {
-              try {
-                await enable();
-              } catch {}
+          disabled={!autostart || autostartPending}
+          onChange={(v) => {
+            if (v) {
+              void changeAutostart(true, () => setAutoConnectOnAutostart(true));
+            } else {
+              setAutostartError(false);
+              setAutoConnectOnAutostart(false);
             }
-            setAutoConnectOnAutostart(v);
           }}
         />
       </SettingRow>

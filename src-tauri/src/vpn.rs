@@ -65,7 +65,7 @@ impl RoutePolicy {
 /// отказывается от xhttp/splithttp. Меняется при ребрендинге/переезде репо.
 /// В Full-сборке константа не используется (allow-dead) — оставлена для единства vpn.rs.
 #[allow(dead_code)]
-pub const FULL_VERSION_URL: &str = "https://github.com/procomp39/E13VPN/releases";
+pub const FULL_VERSION_URL: &str = "https://github.com/E13ctr0N/E13VPNplus/releases";
 
 /// Какое VPN-ядро используется для данной конфигурации.
 /// SingBox — все транспорты кроме xhttp/splithttp.
