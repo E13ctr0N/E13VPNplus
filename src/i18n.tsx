@@ -52,6 +52,7 @@ const translations = {
   "settings.appearance": { ru: "Внешний вид", en: "Appearance" },
   "settings.autostart": { ru: "Автозапуск", en: "Autostart" },
   "settings.autostart_desc": { ru: "Запускать с Windows", en: "Launch with Windows" },
+  "settings.autostart_failed": { ru: "Не удалось изменить автозапуск Windows", en: "Could not change Windows autostart" },
   "settings.language": { ru: "Язык", en: "Language" },
   "settings.auto_reconnect": { ru: "Автопереподключение", en: "Auto-reconnect" },
   "settings.auto_reconnect_desc": { ru: "При обрыве соединения", en: "On connection drop" },
