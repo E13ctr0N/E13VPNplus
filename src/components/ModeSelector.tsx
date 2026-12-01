@@ -4,14 +4,15 @@ interface ModeSelectorProps {
   mode: "proxy" | "tun";
   onChange: (m: "proxy" | "tun") => void;
   disabled: boolean;
+  tunAvailable: boolean;
 }
 
-export function ModeSelector({ mode, onChange, disabled }: ModeSelectorProps) {
+export function ModeSelector({ mode, onChange, disabled, tunAvailable }: ModeSelectorProps) {
   const t = useT();
   return (
     <div style={{ display: "flex", gap: "2px" }}>
       <ModeBtn label={t("vpn.mode_proxy")} active={mode === "proxy"} disabled={disabled} onClick={() => onChange("proxy")} />
-      <ModeBtn label={t("vpn.mode_tun")} active={mode === "tun"} disabled={disabled} onClick={() => onChange("tun")} />
+      <ModeBtn label={t("vpn.mode_tun")} active={mode === "tun"} disabled={disabled || !tunAvailable} onClick={() => onChange("tun")} />
     </div>
   );
 }
@@ -19,6 +20,8 @@ export function ModeSelector({ mode, onChange, disabled }: ModeSelectorProps) {
 function ModeBtn({ label, active, disabled, onClick }: { label: string; active: boolean; disabled: boolean; onClick: () => void }) {
   return (
     <button
+      type="button"
+      disabled={disabled}
       onClick={disabled ? undefined : onClick}
       style={{
         padding: "4px 14px",

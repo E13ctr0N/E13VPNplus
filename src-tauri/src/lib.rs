@@ -1,4 +1,5 @@
 mod subscription;
+mod geodata;
 mod vpn;
 mod vpn_xray;
 
@@ -517,13 +518,6 @@ impl<'a> PrimaryEngineCtx<'a> {
         }
     }
 
-    /// В режиме TUN sing-box загружает wintun.dll из рабочего каталога.
-    /// При Xray+TUN рабочий каталог задаётся отдельно для маршрутизатора sing-box.
-    fn needs_data_cwd(&self) -> bool {
-        (matches!(self.engine, vpn::VpnEngine::SingBox) && *self.vpn_mode == vpn::VpnMode::Tun)
-            || self.requires_libcronet
-    }
-
     /// Системный прокси требуется только в режиме Proxy.
     fn should_set_system_proxy(&self) -> bool {
         self.system_proxy && *self.vpn_mode == vpn::VpnMode::Proxy
@@ -540,9 +534,10 @@ async fn attempt_start_engine(
     let mut cmd = app
         .shell()
         .command(ctx.binary_path.as_os_str())
-        .args(["run", "-c", ctx.config_str]);
-    if ctx.needs_data_cwd() {
-        cmd = cmd.current_dir(ctx.data_dir);
+        .args(["run", "-c", ctx.config_str])
+        .current_dir(ctx.data_dir);
+    if *ctx.engine == vpn::VpnEngine::Xray {
+        cmd = cmd.env("XRAY_LOCATION_ASSET", ctx.data_dir.join("geodata"));
     }
     if ctx.requires_libcronet {
         let mut paths = vec![ctx.data_dir.to_path_buf()];
@@ -1431,6 +1426,22 @@ async fn start_vpn(
 
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let download = geodata::prepare(
+        &data_dir, &bypass_vpn,
+        engine == vpn::VpnEngine::SingBox || vpn_mode == vpn::VpnMode::Tun,
+        engine == vpn::VpnEngine::Xray, false,
+    );
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(120), download) => {
+            result.map_err(|_| "Geodata download timed out".to_string())??;
+        }
+        _ = async {
+            while state.session_generation.load(Ordering::SeqCst) == session_id {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } => return Err("connection cancelled".into()),
+    }
+    ensure_current_session(state.inner(), session_id)?;
     cleanup_runtime_config_files(&data_dir);
     if params.requires_libcronet() {
         ensure_libcronet_dll(&app, &data_dir)?;
@@ -1945,6 +1956,48 @@ fn validate_route(entry: String) -> (String, bool) {
 }
 
 #[tauri::command]
+fn validate_config(uri: String) -> Result<(), String> {
+    vpn::parse_proxy_uri(uri.trim())
+        .map(|_| ())
+        .map_err(|_| "Invalid server configuration".to_string())
+}
+
+#[tauri::command]
+fn can_use_tun() -> bool {
+    is_elevated()
+}
+
+#[tauri::command]
+async fn update_geodata(
+    app: AppHandle,
+    state: State<'_, VpnState>,
+    entries: Vec<String>,
+) -> Result<(), String> {
+    let session_id = state.session_generation.load(Ordering::SeqCst);
+    let _operation = state.operation_lock.lock().await;
+    if state.session_generation.load(Ordering::SeqCst) != session_id {
+        return Err("Geodata update cancelled".into());
+    }
+    if state.pid.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        || state.pid_helper.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    {
+        return Err("Disconnect before updating geodata".into());
+    }
+    let directory = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    tokio::select! {
+        result = tokio::time::timeout(
+            Duration::from_secs(120),
+            geodata::prepare(&directory, &entries, true, true, true),
+        ) => result.map_err(|_| "Geodata update timed out".to_string())?,
+        _ = async {
+            while state.session_generation.load(Ordering::SeqCst) == session_id {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } => Err("Geodata update cancelled".into()),
+    }
+}
+
+#[tauri::command]
 fn is_autostart_launch() -> bool {
     std::env::args().any(|arg| arg == "--e13-autostart")
 }
@@ -2059,7 +2112,9 @@ fn cleanup_stale_proxy() {
 pub fn run() {
     #[cfg(windows)]
     cleanup_stale_proxy();
-    cleanup_stale_tun_adapter();
+    if is_elevated() {
+        cleanup_stale_tun_adapter();
+    }
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -2176,6 +2231,9 @@ pub fn run() {
             decrypt_string,
             update_tray_labels,
             validate_route,
+            validate_config,
+            can_use_tun,
+            update_geodata,
             is_autostart_launch,
             import_subscription_url
         ])

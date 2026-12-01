@@ -610,6 +610,41 @@ pub(crate) fn normalize_entry(s: &str) -> String {
     s
 }
 
+pub(crate) fn parse_geo_route(entry: &str) -> Option<(String, String)> {
+    let normalized = entry.trim().to_ascii_lowercase();
+    let (kind, raw_category) = normalized.split_once(':')?;
+    let category = if kind == "geosite" && raw_category == "ru" {
+        "category-ru"
+    } else {
+        raw_category
+    };
+    let valid_category = match kind {
+        "geoip" => category.len() == 2 && category.bytes().all(|c| c.is_ascii_lowercase()),
+        "geosite" => !category.is_empty()
+            && category.len() <= 64
+            && !category.starts_with('-')
+            && category.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
+        _ => false,
+    };
+    valid_category.then(|| (kind.to_string(), category.to_string()))
+}
+
+fn geo_rule_sets(entries: &[String]) -> Vec<serde_json::Value> {
+    let rules: std::collections::BTreeSet<_> = entries.iter()
+        .filter_map(|entry| parse_geo_route(entry)).collect();
+    rules.into_iter()
+        .map(|(kind, category)| {
+            let tag = format!("{kind}-{category}");
+            serde_json::json!({
+                "type": "local",
+                "tag": tag,
+                "format": "binary",
+                "path": format!("geodata/{kind}-{category}.srs")
+            })
+        })
+        .collect()
+}
+
 /// Строит sing-box route rules.
 /// bypass       — домены/IP мимо VPN (direct)
 /// bypass_apps  — процессы мимо VPN (direct)
@@ -637,6 +672,18 @@ fn build_route(
     // VPN-сервер всегда идёт напрямую (предотвращает петлю в TUN-режиме)
     if *mode == VpnMode::Tun && !server_host.is_empty() && server_host.parse::<IpAddr>().is_err() {
         rules.push(serde_json::json!({ "domain": [server_host], "outbound": "direct" }));
+    }
+
+    let rule_sets = geo_rule_sets(bypass);
+    let geosite: Vec<_> = rule_sets.iter()
+        .filter(|rule| rule["tag"].as_str().is_some_and(|tag| tag.starts_with("geosite-")))
+        .map(|rule| rule["tag"].clone())
+        .collect();
+    if !geosite.is_empty() {
+        rules.push(serde_json::json!({
+            "rule_set": geosite,
+            "outbound": route_policy.selected_outbound()
+        }));
     }
 
     // bypass sites → direct (с валидацией доменов по RFC 1035)
@@ -677,8 +724,25 @@ fn build_route(
         rules.push(serde_json::json!({ "ip_is_private": true, "outbound": "direct" }));
     }
 
+    let geoip: Vec<_> = rule_sets.iter()
+        .filter(|rule| rule["tag"].as_str().is_some_and(|tag| tag.starts_with("geoip-")))
+        .map(|rule| rule["tag"].clone())
+        .collect();
+    if !geoip.is_empty() {
+        rules.push(serde_json::json!({ "action": "resolve", "strategy": "ipv4_only" }));
+        if *mode == VpnMode::Tun {
+            rules.push(serde_json::json!({ "ip_cidr": ["1.1.1.1/32"], "outbound": "direct" }));
+            rules.push(serde_json::json!({ "ip_is_private": true, "outbound": "direct" }));
+        }
+        rules.push(serde_json::json!({
+            "rule_set": geoip,
+            "outbound": route_policy.selected_outbound()
+        }));
+    }
+
     serde_json::json!({
         "rules": rules,
+        "rule_set": rule_sets,
         "final": route_policy.final_outbound(),
         "auto_detect_interface": true,
         "default_domain_resolver": "dns-direct"
@@ -701,6 +765,18 @@ fn build_dns(
             rules.push(serde_json::json!({
                 "domain": [server_host],
                 "server": "dns-direct"
+            }));
+        }
+
+        let geosite: Vec<String> = bypass.iter()
+            .filter_map(|entry| parse_geo_route(entry))
+            .filter(|(kind, _)| kind == "geosite")
+            .map(|(kind, category)| format!("{kind}-{category}"))
+            .collect();
+        if !geosite.is_empty() {
+            rules.push(serde_json::json!({
+                "rule_set": geosite,
+                "server": route_policy.selected_dns_server()
             }));
         }
 
@@ -1036,8 +1112,12 @@ pub fn generate_singbox_xray_tun_router_config(
 }
 
 pub fn validate_route_entry(raw: &str) -> (String, bool) {
+    if let Some((kind, category)) = parse_geo_route(raw) {
+        return (format!("{kind}:{category}"), true);
+    }
     let norm = normalize_entry(raw);
-    let valid = !norm.is_empty() && (is_network_entry(&norm) || is_valid_domain(&norm));
+    let valid = !norm.is_empty()
+        && (parse_geo_route(&norm).is_some() || is_network_entry(&norm) || is_valid_domain(&norm));
     (norm, valid)
 }
 
