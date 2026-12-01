@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useT } from "../i18n";
 
 export interface VlessConfig {
@@ -31,6 +31,7 @@ interface ConfigListProps {
   connected: boolean;
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
+  onEdit: (id: string, name: string, uri: string) => Promise<"invalid" | "duplicate" | null>;
   onPaste: () => void;
   pasteDisabled?: boolean;
   status?: string;
@@ -42,12 +43,54 @@ export function ConfigList({
   connected,
   onSelect,
   onRemove,
+  onEdit,
   onPaste,
   pasteDisabled = false,
   status = "",
 }: ConfigListProps) {
   const t = useT();
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editUri, setEditUri] = useState("");
+  const [showUri, setShowUri] = useState(false);
+  const [editError, setEditError] = useState<"invalid" | "duplicate" | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (connected) {
+      setEditingId(null);
+      setEditUri("");
+      setShowUri(false);
+    }
+  }, [connected]);
+
+  async function saveEdit() {
+    if (!editingId || saving || connected) return;
+    setSaving(true);
+    const error = await onEdit(editingId, editName, editUri);
+    setSaving(false);
+    if (error) setEditError(error);
+    else {
+      setEditingId(null);
+      setEditUri("");
+      setShowUri(false);
+    }
+  }
+
+  if (editingId && !connected) {
+    return (
+      <form onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
+        style={{ flex: 1, display: "flex", flexDirection: "column", gap: "6px", overflowY: "auto" }}>
+        <label>{t("vpn.edit_name")} <input value={editName} disabled={saving} onChange={(e) => setEditName(e.currentTarget.value)} /></label>
+        <label>{t("vpn.edit_uri")} <input type={showUri ? "text" : "password"} value={editUri} disabled={saving} autoComplete="off" onChange={(e) => setEditUri(e.currentTarget.value)} /></label>
+        <button type="button" disabled={saving} onClick={() => setShowUri((value) => !value)}>{t(showUri ? "vpn.edit_hide" : "vpn.edit_show")}</button>
+        {editError && <span role="alert">{t(editError === "duplicate" ? "vpn.edit_duplicate" : "vpn.edit_invalid")}</span>}
+        <button type="submit" disabled={saving}>{t("vpn.edit_save")}</button>
+        <button type="button" disabled={saving} onClick={() => { setEditingId(null); setEditUri(""); setShowUri(false); }}>{t("vpn.edit_cancel")}</button>
+      </form>
+    );
+  }
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "6px", overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
@@ -156,6 +199,16 @@ export function ConfigList({
                     {parseConfigHost(cfg.uri)}
                   </div>
                 </div>
+                {!connected && (
+                  <button type="button" onClick={(event) => {
+                    event.stopPropagation();
+                    setEditingId(cfg.id);
+                    setEditName(cfg.name);
+                    setEditUri(cfg.uri);
+                    setEditError(null);
+                    setShowUri(false);
+                  }}>{t("vpn.edit")}</button>
+                )}
                 {!connected && (
                   <div
                     className="remove-btn"

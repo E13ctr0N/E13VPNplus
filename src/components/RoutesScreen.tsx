@@ -13,6 +13,8 @@ export function RoutesScreen() {
   const [inputSites, setInputSites] = useState("");
   const [inputApps, setInputApps] = useState("");
   const [siteError, setSiteError] = useState("");
+  const [updatingGeodata, setUpdatingGeodata] = useState(false);
+  const [geodataStatus, setGeodataStatus] = useState("");
   const [storeReady, setStoreReady] = useState(false);
   const sitesRef = useRef<HTMLInputElement>(null);
   const appsRef = useRef<HTMLInputElement>(null);
@@ -62,6 +64,20 @@ export function RoutesScreen() {
       setSiteError(t("routes.invalid_entry"));
     }
     sitesRef.current?.focus();
+  }
+
+  async function updateGeodata() {
+    if (updatingGeodata) return;
+    setUpdatingGeodata(true);
+    setGeodataStatus("");
+    try {
+      await invoke("update_geodata", { entries: bypass });
+      setGeodataStatus(t("routes.geodata_done"));
+    } catch {
+      setGeodataStatus(t("routes.geodata_failed"));
+    } finally {
+      setUpdatingGeodata(false);
+    }
   }
 
   function addApp() {
@@ -119,6 +135,14 @@ export function RoutesScreen() {
       </div>
 
       {/* Input area */}
+      {bypass.some((entry) => entry.startsWith("geoip:") || entry.startsWith("geosite:")) && (
+        <div style={{ padding: "6px 12px", fontSize: "10px" }}>
+          <button type="button" disabled={!storeReady || updatingGeodata} onClick={() => void updateGeodata()}>
+            {t(updatingGeodata ? "routes.geodata_loading" : "routes.geodata_update")}
+          </button>
+          {geodataStatus && <p role="status">{geodataStatus}</p>}
+        </div>
+      )}
       <div
         style={{
           borderTop: "1px solid var(--color-border)",

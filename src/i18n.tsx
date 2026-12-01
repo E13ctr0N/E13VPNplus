@@ -29,6 +29,16 @@ const translations = {
   "vpn.import_failed": { ru: "Ошибка импорта", en: "Import failed" },
   "vpn.mode_proxy": { ru: "Прокси", en: "Proxy" },
   "vpn.mode_tun": { ru: "Туннель", en: "Tunnel" },
+  "vpn.tun_admin_hint": { ru: "Для туннеля закройте приложение и запустите от имени администратора.", en: "For Tunnel, quit the app and run it as administrator." },
+  "vpn.edit": { ru: "Изменить", en: "Edit" },
+  "vpn.edit_name": { ru: "Название", en: "Name" },
+  "vpn.edit_uri": { ru: "Ссылка сервера", en: "Server URI" },
+  "vpn.edit_show": { ru: "Показать ссылку", en: "Show URI" },
+  "vpn.edit_hide": { ru: "Скрыть ссылку", en: "Hide URI" },
+  "vpn.edit_save": { ru: "Сохранить", en: "Save" },
+  "vpn.edit_cancel": { ru: "Отмена", en: "Cancel" },
+  "vpn.edit_invalid": { ru: "Проверьте название и ссылку сервера.", en: "Check the name and server URI." },
+  "vpn.edit_duplicate": { ru: "Такая ссылка уже есть в списке.", en: "This URI is already in the list." },
 
   // RoutesScreen
   "routes.sites": { ru: "Мимо VPN (сайты)", en: "Bypass VPN (sites)" },
@@ -39,9 +49,13 @@ const translations = {
   "routes.policy_bypass": { ru: "Мимо VPN", en: "Bypass" },
   "routes.policy_only": { ru: "Только VPN", en: "Only VPN" },
   "routes.empty": { ru: "пусто", en: "empty" },
-  "routes.site_placeholder": { ru: "домен или IP/CIDR", en: "domain or IP/CIDR" },
+  "routes.site_placeholder": { ru: "домен, IP/CIDR, geoip:ru, geosite:category-ru", en: "domain, IP/CIDR, geoip:ru, geosite:category-ru" },
   "routes.app_placeholder": { ru: "chrome.exe", en: "chrome.exe" },
-  "routes.invalid_entry": { ru: "Неверный формат домена или IP", en: "Invalid domain or IP format" },
+  "routes.invalid_entry": { ru: "Неверный формат домена, IP или геоправила", en: "Invalid domain, IP, or geo rule" },
+  "routes.geodata_update": { ru: "Обновить геоданные", en: "Update geodata" },
+  "routes.geodata_loading": { ru: "Загрузка геоданных…", en: "Downloading geodata…" },
+  "routes.geodata_done": { ru: "Геоданные обновлены.", en: "Geodata updated." },
+  "routes.geodata_failed": { ru: "Не удалось обновить геоданные. Отключите VPN и проверьте доступ к источникам.", en: "Could not update geodata. Disconnect the VPN and check access to the data sources." },
 
   // LogsScreen
   "logs.empty": { ru: "логов пока нет", en: "no logs yet" },

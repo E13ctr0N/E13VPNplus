@@ -130,10 +130,11 @@ pub fn generate_xray_config(
 
     // VPN-сервер всегда мимо (избегаем петли в TUN-режиме через tun2socks).
     if !p.host.is_empty() {
-        if p.host.parse::<std::net::IpAddr>().is_ok() {
+        if let Ok(ip) = p.host.parse::<std::net::IpAddr>() {
+            let prefix = if ip.is_ipv4() { 32 } else { 128 };
             routing_rules.push(serde_json::json!({
                 "type": "field",
-                "ip": [format!("{}/32", p.host)],
+                "ip": [format!("{}/{}", p.host, prefix)],
                 "outboundTag": "direct"
             }));
         } else {
@@ -142,6 +143,23 @@ pub fn generate_xray_config(
                 "domain": [format!("domain:{}", p.host)],
                 "outboundTag": "direct"
             }));
+        }
+    }
+
+    for kind in ["geoip", "geosite"] {
+        let entries: Vec<String> = bypass.iter()
+            .filter_map(|entry| crate::vpn::parse_geo_route(entry))
+            .filter(|(rule_kind, _)| rule_kind == kind)
+            .map(|(_, category)| format!("{kind}:{category}"))
+            .collect();
+        if !entries.is_empty() {
+            let field = if kind == "geoip" { "ip" } else { "domain" };
+            let mut rule = serde_json::json!({
+                "type": "field",
+                "outboundTag": selected_outbound
+            });
+            rule[field] = serde_json::json!(entries);
+            routing_rules.push(rule);
         }
     }
 
@@ -206,7 +224,8 @@ pub fn generate_xray_config(
             { "tag": "block", "protocol": "blackhole", "settings": {} }
         ],
         "routing": {
-            "domainStrategy": "IPIfNonMatch",
+            "domainStrategy": if bypass.iter().filter_map(|entry| crate::vpn::parse_geo_route(entry))
+                .any(|(kind, _)| kind == "geoip") { "IPOnDemand" } else { "IPIfNonMatch" },
             "rules": routing_rules
         }
     })

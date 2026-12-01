@@ -112,6 +112,7 @@ export function VpnScreen({
   const [busy, setBusy] = useState<false | "connecting" | "disconnecting">(false);
   const [storeReady, setStoreReady] = useState(false);
   const [vpnMode, setVpnMode] = useState<"proxy" | "tun">("proxy");
+  const [tunAvailable, setTunAvailable] = useState(false);
   const [speed, setSpeed] = useState<{ down: number; up: number } | null>(null);
   const [connectTime, setConnectTime] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState("—");
@@ -124,6 +125,8 @@ export function VpnScreen({
   const configsRef = useRef(configs);
   const activeIdRef = useRef(activeId);
   const vpnModeRef = useRef(vpnMode);
+  const tunAvailableRef = useRef(tunAvailable);
+  const editingLockedRef = useRef(false);
   const autoStartAttempted = useRef(false);
   const proxyUseSystemProxyRef = useRef(proxyUseSystemProxy);
   const proxyRandomPortRef = useRef(proxyRandomPort);
@@ -131,6 +134,8 @@ export function VpnScreen({
   configsRef.current = configs;
   activeIdRef.current = activeId;
   vpnModeRef.current = vpnMode;
+  tunAvailableRef.current = tunAvailable;
+  editingLockedRef.current = connected || !!busy || reconnecting;
   proxyUseSystemProxyRef.current = proxyUseSystemProxy;
   proxyRandomPortRef.current = proxyRandomPort;
   proxyFixedPortRef.current = proxyFixedPort;
@@ -138,6 +143,10 @@ export function VpnScreen({
   const clashApiRef = useRef<ClashApiState>({ enabled: false, secret: "", port: 9090 });
 
   async function startConfig(cfg: VlessConfig, source: "manual" | "auto-reconnect" | "auto-start") {
+    if (vpnModeRef.current === "tun" && !tunAvailableRef.current) {
+      setImportStatus(t("vpn.tun_admin_hint"));
+      throw new Error(t("vpn.tun_admin_hint"));
+    }
     const store = await getVpnStore();
     const bypassVpn = (await store.get<string[]>("routes_bypass")) ?? [];
     const bypassApps = (await store.get<string[]>("routes_bypass_apps")) ?? [];
@@ -208,8 +217,10 @@ export function VpnScreen({
       }
       const savedActiveId = (await store.get<string>("activeId")) ?? null;
       const savedMode = (await store.get<"proxy" | "tun">("vpn_mode")) ?? "proxy";
+      const elevated = await invoke<boolean>("can_use_tun").catch(() => false);
       setConfigs(loadedConfigs);
       setActiveId(savedActiveId);
+      setTunAvailable(elevated);
       setVpnMode(savedMode);
       setStoreReady(true);
     }).catch((err) => {
@@ -431,9 +442,28 @@ export function VpnScreen({
   }
 
   function removeConfig(id: string) {
-    if (connected && id === activeId) return;
+    if (connected || busy || reconnecting) return;
     setConfigs((prev) => prev.filter((c) => c.id !== id));
     if (activeId === id) setActiveId(null);
+  }
+
+  async function editConfig(id: string, name: string, uri: string): Promise<"invalid" | "duplicate" | null> {
+    const trimmedName = name.trim();
+    const trimmedUri = uri.trim();
+    if (!trimmedName || !trimmedUri || !isSupportedConfigUri(trimmedUri)) return "invalid";
+    if (connected || busy || reconnecting || !configsRef.current.some((config) => config.id === id)) return "invalid";
+    if (configsRef.current.some((config) => config.id !== id && config.uri === trimmedUri)) return "duplicate";
+    try {
+      await invoke("validate_config", { uri: trimmedUri });
+    } catch {
+      return "invalid";
+    }
+    if (editingLockedRef.current || !configsRef.current.some((config) => config.id === id)) return "invalid";
+    if (configsRef.current.some((config) => config.id !== id && config.uri === trimmedUri)) return "duplicate";
+    setConfigs((previous) => previous.map((config) => config.id === id
+      ? { ...config, name: trimmedName, uri: trimmedUri }
+      : config));
+    return null;
   }
 
   async function toggleConnect() {
@@ -510,7 +540,7 @@ export function VpnScreen({
           padding: "16px",
         }}
       >
-        <PowerButton state={powerState} onClick={toggleConnect} disabled={!activeId || busy === "disconnecting"} />
+        <PowerButton state={powerState} onClick={toggleConnect} disabled={!activeId || busy === "disconnecting" || (vpnMode === "tun" && !tunAvailable)} />
         <span style={{ fontSize: "11px", fontWeight: 500, color: statusColor, transition: "color 0.3s" }}>
           {statusText}
         </span>
@@ -524,7 +554,12 @@ export function VpnScreen({
           {elapsed}
         </span>
         <SpeedDisplay speed={speed} active={connected} />
-        <ModeSelector mode={vpnMode} onChange={setVpnMode} disabled={connected || !!busy} />
+        <ModeSelector mode={vpnMode} onChange={setVpnMode} disabled={connected || !!busy || reconnecting} tunAvailable={tunAvailable} />
+        {!tunAvailable && (
+          <span style={{ fontSize: "9px", textAlign: "center", color: "var(--color-text-muted)" }}>
+            {t("vpn.tun_admin_hint")}
+          </span>
+        )}
       </div>
 
       {/* Divider */}
@@ -535,11 +570,12 @@ export function VpnScreen({
         <ConfigList
           configs={configs}
           activeId={activeId}
-          connected={connected}
+          connected={connected || !!busy || reconnecting}
           onSelect={setActiveId}
           onRemove={removeConfig}
+          onEdit={editConfig}
           onPaste={addFromClipboard}
-          pasteDisabled={!storeReady}
+          pasteDisabled={!storeReady || connected || !!busy || reconnecting}
           status={importStatus}
         />
       </div>
